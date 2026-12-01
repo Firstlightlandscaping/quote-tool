@@ -14,8 +14,12 @@
 // in memory. No xero-tenant-id header. Base https://api.xero.com/api.xro/2.0/.
 //
 // RULES (all from the spec — the comments at each step say which):
-//   * guards refuse plainly and create nothing: row missing · Paid by = Cash · Completed or
-//     Date Paid set · Xero Invoice ID already set ("Already in Xero (INV-n)") · Amount ≤ 0
+//   * guards refuse plainly and create nothing: row missing · Paid by = Cash · Completed ·
+//     Xero Invoice ID already set ("Already in Xero (INV-n)") · Amount ≤ 0
+//   * a row that ALREADY HAS A DATE PAID is invoiced all the same (Neal, 01/12/26 — the money
+//     must have an invoice behind it in Xero; it was refused until then). Whatever `kind` the
+//     CRM sends, it is treated as a completion invoice: approved, NEVER emailed to the client
+//     (they have paid), PDF appended to the card's Documents, no Invoice Date on the row
 //   * nothing half-done: if the Xero create fails, nothing is written to Airtable
 //   * one LineItem per PART of the Milestone Name (a merged row "Completion of works: £100 +
 //     £50 extra paving" = two lines; an unmerged name = one line — see lineParts), Quantity 1,
@@ -304,7 +308,9 @@ async function invoice(A: ReturnType<typeof at>, body: any, cardId: string): Pro
   if (!rowCards.includes(cardId)) return refuse("That payment row isn't on this card.");
   if (/^cash$/i.test(str(f[P.paidBy]).trim())) return refuse("This payment is marked Cash - no invoice is raised for it.");
   if (f[P.completed]) return refuse("This payment is already marked Completed.");
-  if (str(f[P.datePaid]).trim()) return refuse("This payment already has a Date Paid.");
+  // Already paid (Neal, 01/12/26): still invoiced, so the money has an invoice behind it in
+  // Xero — but as a completion invoice whatever the kind: never emailed, PDF on the card.
+  const paid = !!str(f[P.datePaid]).trim();
   const existingId = str(f[P.xeroInvoiceId]).trim();
   if (existingId) {
     const n = invNumberDigits(str(f[P.invoiceNumber]));
@@ -373,14 +379,20 @@ async function invoice(A: ReturnType<typeof at>, body: any, cardId: string): Pro
     interim: `Invoice ${invLabel} created, approved and emailed by Xero to ${emailTo}.`,
     completion: `Invoice ${invLabel} created and approved in Xero (not emailed). PDF saved to the card's Documents - send it from Gmail with the PDF, then type the invoice date on the row.`,
   } as Record<string, string>;
+  // A paid row, or a completion: approved in Xero, not emailed, PDF onto the card.
+  const quiet = paid || kind === "completion";
+  const okMessage = paid
+    ? `Invoice ${invLabel} created and approved in Xero for a payment that is already paid (not emailed to the client). PDF saved to the card's Documents.`
+    : messages[kind];
 
   // write-back: ONE patch. Completion gets NO Invoice Date (CRM, 14/10): the office types the
   // date after emailing from Gmail — number + date together is what closes the CRM task.
-  const patch: Record<string, unknown> = { [P.xeroInvoiceId]: invoiceId, [P.xeroStatus]: XERO_STATUS.unpaid, [P.xeroLastResult]: messages[kind], [P.invoiceNumber]: digits };
-  if (kind !== "completion") patch[P.invoiceDate] = today;
+  // A paid row is written the same way (no Invoice Date).
+  const patch: Record<string, unknown> = { [P.xeroInvoiceId]: invoiceId, [P.xeroStatus]: XERO_STATUS.unpaid, [P.xeroLastResult]: okMessage, [P.invoiceNumber]: digits };
+  if (!quiet) patch[P.invoiceDate] = today;
   await A.patch(T.payments, paymentId, patch);
 
-  if (kind === "interim") {
+  if (kind === "interim" && !paid) {   // a client who has paid is never emailed an invoice
     const r = await xero("Invoices/" + invoiceId + "/Email", { method: "POST", body: "{}" });
     if (r.status !== 204 && !r.ok) {
       const why = xeroErrorText(r.status, await r.text());
@@ -389,7 +401,7 @@ async function invoice(A: ReturnType<typeof at>, body: any, cardId: string): Pro
       return json(200, { ok: false, message: msg, invoiceNumber, invoiceId, contactId: contact.contactId });
     }
   }
-  if (kind === "completion") {
+  if (quiet) {
     try {
       const r = await xero("Invoices/" + invoiceId, {}, "application/pdf");
       if (!r.ok) throw new Error(xeroErrorText(r.status, await r.text()));
@@ -401,7 +413,7 @@ async function invoice(A: ReturnType<typeof at>, body: any, cardId: string): Pro
       return json(200, { ok: false, message: msg, invoiceNumber, invoiceId, contactId: contact.contactId });
     }
   }
-  return json(200, { ok: true, message: messages[kind], invoiceNumber, invoiceId, contactId: contact.contactId, reference });
+  return json(200, { ok: true, message: okMessage, invoiceNumber, invoiceId, contactId: contact.contactId, reference });
 }
 
 Deno.serve(async (req: Request) => {
