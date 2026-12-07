@@ -11107,13 +11107,23 @@ async function duplicateQuote(ref) {
   // about the OLD quote; now the card goes to Amendments, "revision owed", until the copy is
   // sent). Alternative = both share option_group (written after the save); Separate job = the
   // copy is not linked to this client's card.
-  // A DECLINED original gets the question too (CRM + Neal, 07/12/26 — Neetu Jain: declined,
-  // then she came back with a budget; the plain copy left QT-0127 Declined beside its own
-  // re-quote). It sits in the "live" slot, so the answers are Replacing it / A separate job:
-  // Replacing closes the declined quote as Superseded and the push moves the card to Amendments.
+  // A DECLINED original is ALWAYS a re-quote (Neal, 07/12/26 — Neetu Jain: declined, then she
+  // came back with a budget; the plain copy left QT-0127 Declined beside its own re-quote).
+  // No choice of answers — a declined quote is never copied for another card — just one
+  // OK/Cancel saying what happens: the copy replaces it, the declined quote becomes Superseded
+  // and the push moves the card to Amendments (the CRM then clears the rejection reason).
   const srcStatus = sq.status || 'Draft';
   let rel = 'separate';
-  if (!['Superseded', 'Merged', 'Estimate'].includes(srcStatus)) {
+  if (srcStatus === 'Declined') {
+    const onCard = sq.airtableCardId ? savedQuotes.filter(x => x.ref !== ref && x.airtableCardId === sq.airtableCardId && ['Sent', 'Accepted'].includes(x.status || '')) : [];
+    const cardLine = !sq.airtableCardId ? ''
+      : onCard.length ? ' The card stays where it is — ' + cwEsc(onCard.map(x => x.ref).join(', ')) + (onCard.some(x => x.status === 'Accepted') ? ' is a live job on it.' : ' is still with the client.')
+      : ', and the card goes back to Amendments as a live client';
+    if (!(await appConfirm('Duplicate ' + cwEsc(ref) + ' as a re-quote?',
+        cwEsc(ref) + ' changes from Declined to Superseded' + (cardLine.startsWith(',') ? cardLine + '.' : '.' + cardLine),
+        'Duplicate as a re-quote', 'Cancel'))) return;
+    rel = 'replace';
+  } else if (!['Superseded', 'Merged', 'Estimate'].includes(srcStatus)) {
     const srcAsOpen = ['Draft', 'Sent'].includes(srcStatus);
     rel = await sqRelateDialog(ref, sq.customer, srcAsOpen ? [sq] : [], srcAsOpen ? [] : [sq], 'duplicate');
     if (!rel) return;
