@@ -605,6 +605,23 @@ async function buildPlan(ref: string, event: string, cardOverride?: string, deci
             options: [{ value: "amendments", label: "Back to Amendments — we are re-quoting" }, { value: "leave", label: "Leave in place — it's a variation" }],
           };
         }
+      } else if (prior === "Declined" && !rec.isDesign) {
+        // A lost client came back (CRM + Neal, 07/12/26 — Neetu Jain): a DECLINED quote
+        // duplicated as "Replacing it". Our database then holds a DRAFT whose supersedes_ref
+        // names this quote — the revision being worked on — so the card goes to Amendments
+        // ("revision owed") until that Draft is sent. The CRM puts a hidden card back on the
+        // Board itself (#175) and clears the rejection reason on the column move (#157).
+        // Unlike the Sent/Accepted re-quote this respects the Contract Sent guard (a card that
+        // far on is running another job). No Draft replacement (a hand supersede from the
+        // status list) = nothing owed, card not moved, exactly as before.
+        const succs = await sbGet(`quotes?supersedes_ref=ilike.*${encodeURIComponent(ref)}*&select=ref,status,supersedes_ref`);
+        const draft = succs.find((c: any) => (c.status || "Draft") === "Draft" &&
+          String(c.supersedes_ref || "").split(",").map((s: string) => s.trim().toUpperCase()).includes(ref.toUpperCase()));
+        if (replacement) plan.notes.push(`Declined quote replaced by ${replacement.ref} (${replacement.status}) — card not moved`);
+        else if (!draft) plan.notes.push("Prior status Declined, no replacement quote being worked on — card not moved");
+        else if (otherAccepted) plan.notes.push("Another quote on this card is Accepted — card not moved");
+        else if (otherSent) plan.notes.push("Another quote on this card is still Sent — card stays where it is (not Amendments)");
+        else move(LIST.amendments, `declined quote is being re-quoted as ${draft.ref} — revision owed`);
       } else plan.notes.push(`Prior status ${prior} — card not moved`);
       if (!valueWritten) plan.notes.push("No financial write on supersede (figure stays until a replacement is sent)");
       await deleteOwnPlanMilestones("superseded schedule, never invoiced");

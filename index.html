@@ -11107,9 +11107,13 @@ async function duplicateQuote(ref) {
   // about the OLD quote; now the card goes to Amendments, "revision owed", until the copy is
   // sent). Alternative = both share option_group (written after the save); Separate job = the
   // copy is not linked to this client's card.
+  // A DECLINED original gets the question too (CRM + Neal, 07/12/26 — Neetu Jain: declined,
+  // then she came back with a budget; the plain copy left QT-0127 Declined beside its own
+  // re-quote). It sits in the "live" slot, so the answers are Replacing it / A separate job:
+  // Replacing closes the declined quote as Superseded and the push moves the card to Amendments.
   const srcStatus = sq.status || 'Draft';
   let rel = 'separate';
-  if (!['Superseded', 'Merged', 'Estimate', 'Declined'].includes(srcStatus)) {
+  if (!['Superseded', 'Merged', 'Estimate'].includes(srcStatus)) {
     const srcAsOpen = ['Draft', 'Sent'].includes(srcStatus);
     rel = await sqRelateDialog(ref, sq.customer, srcAsOpen ? [sq] : [], srcAsOpen ? [] : [sq], 'duplicate');
     if (!rel) return;
@@ -12908,11 +12912,17 @@ async function updateQuoteStatus(ref, status, opts) {
   if (willPush && status === 'Superseded') {
     // Card effect, worded as the push will do it (CRM, 20/11): another quote still out with the
     // client, or a replacement already Sent/Accepted, keeps the card where it is.
+    // A DECLINED quote (07/12/26): the card moves to Amendments only when a replacement is
+    // being worked on (a Draft that replaces it); with no replacement the card is not moved.
     const succ = sqSuccessorOf(ref);
     const stillOut = savedQuotes.filter(x => x.ref !== ref && x.airtableCardId === q.airtableCardId && (x.status || '') === 'Sent');
-    const keeps = (succ && ['Sent', 'Accepted'].includes(succ.status || '')) || ((q.status || '') === 'Sent' && stillOut.length);
-    const what = keeps ? 'The card stays where it is — ' + (succ && ['Sent', 'Accepted'].includes(succ.status || '') ? succ.ref + ' replaces it.' : stillOut.map(x => x.ref).join(', ') + ' is still with the client.')
-                       : 'This will move the card to Amendments.';
+    const wasDeclined = (q.status || '') === 'Declined';
+    const succLive = succ && ['Sent', 'Accepted'].includes(succ.status || '');
+    const succDraft = succ && (succ.status || 'Draft') === 'Draft';
+    const what = succLive ? 'The card stays where it is — ' + succ.ref + ' replaces it.'
+               : (['Sent', 'Declined'].includes(q.status || '') && stillOut.length) ? 'The card stays where it is — ' + stillOut.map(x => x.ref).join(', ') + ' is still with the client.'
+               : (wasDeclined && !succDraft) ? 'The card stays where it is — ' + ref + ' was declined and no new quote replaces it.'
+               : 'This will move the card to Amendments.';
     if (!(await appConfirm('Mark ' + cwEsc(ref) + ' as Superseded?', cwEsc(what), 'Mark it Superseded', 'Cancel'))) { renderSaved(); return; }
   }
   // A dead status must not leave a live signing link out there. Decided BEFORE anything
